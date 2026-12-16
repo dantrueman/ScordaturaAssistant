@@ -12,7 +12,12 @@ from typing import List
 from flask import Flask, render_template, request, send_file
 from music21 import converter, instrument as m21_instr
 
-from .cli import _pick_part, _promote_string_indications, _snap_microtonal_alters
+from .cli import (
+    _pick_part,
+    _promote_roman_numeral_strings,
+    _promote_string_indications,
+    _snap_microtonal_alters,
+)
 from .config import _INSTRUMENT_MAP
 from .fingerboard import Fingerboard
 from .render import build_score, write_musicxml
@@ -77,6 +82,7 @@ def process():
     translate_24edo = request.form.get("translate_24edo") is not None
     xml_text, _snapped = _snap_microtonal_alters(xml_text, translate_24edo)
     xml_text, _promoted = _promote_string_indications(xml_text)
+    xml_text, _roman = _promote_roman_numeral_strings(xml_text)
     try:
         source_score = converter.parse(xml_text, format="musicxml")
     except Exception as e:

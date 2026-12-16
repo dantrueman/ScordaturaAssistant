@@ -156,14 +156,27 @@ The fundamental's pitch drives string selection. Output gets a `StringHarmonic` 
 
 Plain P4 double-stops without the explicit marker stay as regular chords.
 
-## String indications persist within a voice
+## String indications and how they persist
 
-If a source note carries an explicit string number (a `<technical><string>` marking, or a
-Dorico-style `<other-technical smufl="guitarStringN">` marker — both are recognized, and both use
-the [numbering convention](#string-numbering) above: 1 = highest string), the solver treats that
-string as strongly preferred not just for that note, but for every later note in the same voice,
-until a new explicit marking appears. This lets you mark a string change once at the start of a
-passage instead of on every note.
+If a source note carries an explicit string number, the solver treats that string as strongly
+preferred not just for that note, but for every later note in the same voice, until a new explicit
+marking appears or a visible rest occurs in that voice. A rest ends the marking, so it doesn't
+carry across silence into an unrelated passage; hidden spacer rests don't count. This lets you mark
+a string change once, on the first note of the new string, instead of on every note.
+
+Three forms of marking are recognized, all using the [numbering convention](#string-numbering)
+above (1 = highest string):
+
+- a standard `<technical><string>` marking;
+- a Dorico-style `<other-technical smufl="guitarStringN">` marker;
+- **Roman-numeral text** (`I`, `II`, `III`, `IV`, `V`) placed above the staff, which Dorico exports as
+  a plain text direction rather than a string marking. A numeral applies to the notes that start at
+  that point in the measure, in any voice on that staff. Only text that is exactly a Roman numeral is
+  used. Dorico does not tie the numeral to a voice, so avoid placing one where notes in two voices
+  start together unless both should take it.
+
+Persistence only follows a voice, not a stem direction. After switching strings and back (for
+example an alternating figure), mark the first note of each new string again.
 
 The preference is soft: if the marked string is genuinely unplayable at some point (out of range,
 or already occupied by a sustained note), the solver reports a warning and falls back to another

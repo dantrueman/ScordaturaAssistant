@@ -133,11 +133,21 @@ def _set_pitch_on_chord(c: chord.Chord, pitch_index: int, new_pitch: pitch.Pitch
     c.pitches = tuple(pitches)
 
 
+def _drop_string_indications(obj) -> None:
+    """Remove any StringIndication copied over from the source, so the
+    assigned string replaces it instead of being written alongside it."""
+    obj.articulations = [
+        a for a in obj.articulations if not isinstance(a, articulations.StringIndication)
+    ]
+
+
 def _attach_string_indication_chord(c: chord.Chord, string_number: int) -> None:
+    _drop_string_indications(c)
     c.articulations.append(articulations.StringIndication(string_number))
 
 
 def _attach_string_indication_note(n: "note.Note", string_number: int) -> None:
+    _drop_string_indications(n)
     n.articulations.append(articulations.StringIndication(string_number))
 
 

@@ -117,6 +117,23 @@ def _iter_notes(part: stream.Part):
     return items
 
 
+def _iter_visible_rests(part: stream.Part) -> List[Tuple[float, object]]:
+    """(absolute_offset, voice_id) for every rest that is actually printed.
+    Hidden rests (print-object="no") are skipped: music21 also turns
+    <forward> gaps into hidden rests, and those are spacing, not musical
+    silence."""
+    out: List[Tuple[float, object]] = []
+    for r in list(part.recurse(includeSelf=False).getElementsByClass(note.Rest)):
+        if getattr(r.style, "hideObjectOnPrint", False):
+            continue
+        try:
+            off = r.getOffsetInHierarchy(part)
+        except Exception:
+            off = float(r.offset)
+        out.append((float(off), _voice_id_for(r)))
+    return out
+
+
 def _is_tied_to_prev(n: "note.Note") -> bool:
     t = getattr(n, "tie", None)
     return t is not None and t.type in ("stop", "continue")
@@ -131,7 +148,7 @@ def _build_pitch_ref(gn: "note.GeneralNote", pitch_index: int) -> PitchRef:
     return PitchRef(general_note=gn, pitch_index=pitch_index)
 
 
-def _compute_voice_string_hints(raw) -> dict:
+def _compute_voice_string_hints(raw, rests=()) -> dict:
     """For every Note/Chord in onset order, work out the per-pitch string
     hint that should apply: an explicit StringIndication on that pitch, or —
     failing that — whatever string was last explicitly marked earlier in the
@@ -143,11 +160,20 @@ def _compute_voice_string_hints(raw) -> dict:
     single-pitch notes — a multi-pitch chord's per-pitch hints are read
     independently (an unmarked chord pitch stays unhinted) since it's
     ambiguous which line within the chord a persisted single-string hint
-    would continue."""
+    would continue.
+
+    A visible rest in a voice (`rests`: (offset, voice_id) pairs) ends that
+    voice's persisted marking, so a string chosen for one phrase doesn't
+    leak across silence into an unrelated passage."""
     hints: dict = {}
     voice_current: dict = {}
-    for gn, _off, vid in raw:
-        if isinstance(gn, note.Note):
+    timeline = [(off, 0, None, vid) for off, vid in rests]
+    timeline += [(off, 1, gn, vid) for gn, off, vid in raw]
+    timeline.sort(key=lambda t: (t[0], t[1]))
+    for _off, _kind, gn, vid in timeline:
+        if gn is None:
+            voice_current.pop(vid, None)
+        elif isinstance(gn, note.Note):
             explicit = _string_hint_for_pitch(gn, 0)
             if explicit is not None:
                 voice_current[vid] = explicit
@@ -224,7 +250,7 @@ def parse_events(part: stream.Part, translate_24edo: bool = False) -> List[Event
     pitch_value = (lambda p: p.ps) if translate_24edo else (lambda p: p.midi)
     raw = _iter_notes(part)
     chain_followers, skip_followers = _resolve_tied_chains(part, raw, pitch_value)
-    voice_string_hints = _compute_voice_string_hints(raw)
+    voice_string_hints = _compute_voice_string_hints(raw, _iter_visible_rests(part))
 
     # Group same-onset notes (across voices) into a single Event.
     grouped: List[List[Tuple["note.GeneralNote", float]]] = []

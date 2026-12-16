@@ -43,6 +43,98 @@ def _promote_string_indications(xml_text: str) -> Tuple[str, int]:
     return _OTHER_TECHNICAL_RE.sub(repl, xml_text), count
 
 
+# Dorico writes its Roman-numeral string indications (I, II, III, ...) as
+# plain text <direction><words>III</words></direction> elements, not as
+# <technical><string>. A direction sits at a point in the measure's timeline
+# (the running <duration>/<forward>/<backup> cursor) and applies to the notes
+# that start at that point, in any voice. Rewrite each one into a <string>N</string>
+# on those notes before parsing, so it flows through the same string-hint path
+# as an explicit <string>. Roman numerals count from the highest string
+# (I = 1), matching the MusicXML <string> convention.
+_ROMAN_STRING = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5}
+_MEASURE_RE = re.compile(r"<measure\b.*?</measure>", re.DOTALL)
+_TIMELINE_RE = re.compile(
+    r"<note\b.*?</note>|<backup\b.*?</backup>|<forward\b.*?</forward>"
+    r"|<direction\b.*?</direction>",
+    re.DOTALL,
+)
+_DURATION_RE = re.compile(r"<duration>\s*([-+]?\d*\.?\d+)\s*</duration>")
+_WORDS_RE = re.compile(r"<words\b[^>]*>(.*?)</words>", re.DOTALL)
+_STAFF_RE = re.compile(r"<staff>\s*(\d+)\s*</staff>")
+
+
+def _add_string_to_note(note_xml: str, number: int) -> str:
+    tag = f"<string>{number}</string>"
+    if "<string>" in note_xml:
+        return note_xml
+    if "<technical>" in note_xml:
+        return note_xml.replace("<technical>", "<technical>" + tag, 1)
+    m = re.search(r"<notations\b[^>]*>", note_xml)
+    if m:
+        return note_xml[: m.end()] + f"<technical>{tag}</technical>" + note_xml[m.end():]
+    return note_xml.replace("</note>", f"<notations><technical>{tag}</technical></notations></note>")
+
+
+def _promote_roman_numeral_strings(xml_text: str) -> Tuple[str, int]:
+    """Rewrite Dorico's Roman-numeral <words> string directions into <string>
+    elements on the notes starting at the same time and staff. Returns
+    (rewritten_xml, count_of_numerals_applied)."""
+    count = 0
+
+    def fix_measure(mm: re.Match) -> str:
+        nonlocal count
+        measure = mm.group(0)
+        cursor = 0.0
+        last_start = 0.0
+        numerals = []  # (time, staff, string number)
+        notes = []     # (start, end, staff, text) for pitched notes
+        for tm in _TIMELINE_RE.finditer(measure):
+            tok = tm.group(0)
+            dm = _DURATION_RE.search(tok)
+            dur = float(dm.group(1)) if dm else 0.0
+            if tok.startswith("<note"):
+                if re.search(r"<chord\s*/>", tok):
+                    start = last_start
+                else:
+                    start = cursor
+                    last_start = start
+                    if "<grace" not in tok:
+                        cursor += dur
+                if "<rest" not in tok:
+                    sm = _STAFF_RE.search(tok)
+                    notes.append((tm.start(), tm.end(), int(sm.group(1)) if sm else 1, start, tok))
+            elif tok.startswith("<backup"):
+                cursor -= dur
+                last_start = cursor
+            elif tok.startswith("<forward"):
+                cursor += dur
+                last_start = cursor
+            else:
+                words = [w.strip() for w in _WORDS_RE.findall(tok)]
+                if len(words) == 1 and words[0] in _ROMAN_STRING:
+                    sm = _STAFF_RE.search(tok)
+                    numerals.append((cursor, int(sm.group(1)) if sm else 1, _ROMAN_STRING[words[0]]))
+        if not numerals:
+            return measure
+        out = []
+        pos = 0
+        for s0, e0, staff, start, tok in notes:
+            for t, nstaff, number in numerals:
+                if nstaff == staff and abs(t - start) < 1e-6:
+                    new_tok = _add_string_to_note(tok, number)
+                    if new_tok != tok:
+                        count += 1
+                        tok = new_tok
+                    break
+            out.append(measure[pos:s0])
+            out.append(tok)
+            pos = e0
+        out.append(measure[pos:])
+        return "".join(out)
+
+    return _MEASURE_RE.sub(fix_measure, xml_text), count
+
+
 def _snap_alter(v: float) -> float:
     """Quarter-tone alters (multiples of 0.5) pass through. A value within
     0.1 of a quarter-tone (e.g. an 11-limit HEJI flag, 0.522) snaps to it; any
@@ -167,6 +259,12 @@ def main(argv=None) -> int:
         print(
             f"note: promoted {promoted} <other-technical smufl=\"guitarStringN\"> "
             f"marker(s) to string indications.",
+            file=sys.stderr,
+        )
+    xml_text, roman = _promote_roman_numeral_strings(xml_text)
+    if roman:
+        print(
+            f"note: applied {roman} Roman-numeral string direction(s) as string indications.",
             file=sys.stderr,
         )
     source_score = converter.parse(xml_text, format="musicxml")
