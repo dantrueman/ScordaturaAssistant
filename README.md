@@ -204,6 +204,7 @@ The **Translate 24EDO** checkbox in the web app (CLI: `--translate-24edo`) decid
 ## Limitations
 
 - **Microtonal accidentals.** HEJI commas and other just-intonation accidentals are not preserved; they are rounded to semitones (or, with Translate 24EDO on, to quarter-tones). See [Microtonal accidentals and HEJI](#microtonal-accidentals-and-heji).
+- **Scores with no time signature.** Dorico omits the time signature for open-meter scores, and bars of mixed lengths would otherwise be split at an assumed 4/4. The tool measures each bar and writes a hidden time signature where the length differs from the meter in effect, so bars come out the length they went in. Expect hidden time signatures in the output for such scores.
 - **Voice round-trips** in MusicXML are fragile: keep each measure either fully voiced or fully non-voiced. Mixing the two in one measure can confuse engravers downstream. A measure with only one voice is treated as voice "1" for the purposes of string-indication persistence and tie continuity, even if the source used a different explicit voice number for it.
 
 ## Tuning the solver

@@ -135,6 +135,95 @@ def _promote_roman_numeral_strings(xml_text: str) -> Tuple[str, int]:
     return _MEASURE_RE.sub(fix_measure, xml_text), count
 
 
+# Dorico omits <time> for a score with no time signature (open meter), so
+# music21 assumes 4/4. On export it then splits every bar longer than 4/4 at
+# the barline, carrying the overflow into the next measure as tied notes in a
+# neighbouring voice: voices jumble and later notes land late. Give each bar
+# whose real length (from its note/backup/forward durations) differs from the
+# meter in effect an explicit, hidden time signature of that length (in
+# sixteenths where it divides evenly) so nothing is split.
+_TIME_RE = re.compile(
+    r"<time\b[^>]*>\s*<beats>\s*(\d+)\s*</beats>\s*<beat-type>\s*(\d+)\s*</beat-type>",
+    re.DOTALL,
+)
+_DIVISIONS_RE = re.compile(r"<divisions>\s*(\d+)\s*</divisions>")
+_PART_RE = re.compile(r"<part\b[^>]*>.*?</part>", re.DOTALL)
+_MEASURE_OPEN_RE = re.compile(r"<measure\b[^>]*>")
+
+
+def _measure_length_divisions(measure_xml: str) -> float:
+    """The furthest point reached in the measure, in divisions."""
+    cursor = 0.0
+    furthest = 0.0
+    for tm in _TIMELINE_RE.finditer(measure_xml):
+        tok = tm.group(0)
+        dm = _DURATION_RE.search(tok)
+        dur = float(dm.group(1)) if dm else 0.0
+        if tok.startswith("<note"):
+            if re.search(r"<chord\s*/>", tok) or "<grace" in tok:
+                continue
+            cursor += dur
+        elif tok.startswith("<backup"):
+            cursor -= dur
+        elif tok.startswith("<forward"):
+            cursor += dur
+        furthest = max(furthest, cursor)
+    return furthest
+
+
+def _declare_measure_lengths(xml_text: str) -> Tuple[str, int]:
+    """Insert a hidden <time> into each measure whose content length differs
+    from the meter in effect. Returns (rewritten_xml, count_inserted)."""
+    count = 0
+
+    def fix_part(pm: re.Match) -> str:
+        nonlocal count
+        divisions = None
+        meter_quarters = 4.0  # music21's assumption until a <time> is seen
+        pieces = []
+        pos = 0
+        for mm in _MEASURE_RE.finditer(pm.group(0)):
+            measure = mm.group(0)
+            dm = _DIVISIONS_RE.search(measure)
+            if dm:
+                divisions = int(dm.group(1))
+            tm = _TIME_RE.search(measure)
+            if tm:
+                meter_quarters = int(tm.group(1)) * 4.0 / int(tm.group(2))
+                continue
+            open_tag = _MEASURE_OPEN_RE.match(measure).group(0)
+            if not divisions or 'implicit="yes"' in open_tag:
+                continue
+            length = _measure_length_divisions(measure) / divisions  # quarters
+            if length <= 0 or abs(length - meter_quarters) < 1e-6:
+                continue
+            for beat_type in (16, 32, 64):
+                beats = length * beat_type / 4.0
+                if abs(beats - round(beats)) < 1e-6 and round(beats) > 0:
+                    break
+            else:
+                continue
+            tag = (
+                '<attributes><time print-object="no"><beats>%d</beats>'
+                "<beat-type>%d</beat-type></time></attributes>" % (round(beats), beat_type)
+            )
+            start = mm.start()
+            pieces.append((start + len(open_tag), tag))
+            meter_quarters = length
+            count += 1
+        text = pm.group(0)
+        out = []
+        last = 0
+        for at, tag in pieces:
+            out.append(text[last:at])
+            out.append(tag)
+            last = at
+        out.append(text[last:])
+        return "".join(out)
+
+    return _PART_RE.sub(fix_part, xml_text), count
+
+
 def _snap_alter(v: float) -> float:
     """Quarter-tone alters (multiples of 0.5) pass through. A value within
     0.1 of a quarter-tone (e.g. an 11-limit HEJI flag, 0.522) snaps to it; any
@@ -259,6 +348,13 @@ def main(argv=None) -> int:
         print(
             f"note: promoted {promoted} <other-technical smufl=\"guitarStringN\"> "
             f"marker(s) to string indications.",
+            file=sys.stderr,
+        )
+    xml_text, declared = _declare_measure_lengths(xml_text)
+    if declared:
+        print(
+            f"note: declared {declared} bar length(s) the source left implicit "
+            f"(hidden time signatures).",
             file=sys.stderr,
         )
     xml_text, roman = _promote_roman_numeral_strings(xml_text)
